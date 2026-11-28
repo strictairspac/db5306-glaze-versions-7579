@@ -4,8 +4,9 @@ from sqlalchemy import text
 from src.config.settings import cache, engine
 from src.controllers.workflow import download
 from src.models.tables import audit, cases, evidence, runs
-from src.schemas.workflow import CaseForm, LoginForm, ReviewForm
-from src.services import domain, workflow
+from src.schemas.workflow import (CaseForm, DigestForm, LoginForm, ReviewForm,
+                                  SealForm)
+from src.services import domain, sealing, workflow
 from src.services.security import current_user, login, operator, reviewer
 
 router = APIRouter()
@@ -67,3 +68,25 @@ def review_evidence(identity: int, form: ReviewForm, actor=Depends(reviewer)):
 @router.get('/audit')
 def list_audit(_=Depends(current_user)):
     return workflow.recent(audit)
+
+
+@router.get('/seals')
+def list_seals(_=Depends(current_user)):
+    return sealing.list_seals()
+
+
+@router.post('/seals', status_code=201)
+def register_seal(form: SealForm, actor=Depends(operator)):
+    seal = sealing.register_seal(form.formula_id, form.commit_seq, form.reason, actor)
+    try:
+        cache.lpush('worker:wake', 'seal')
+        cache.ltrim('worker:wake', 0, 99)
+    except Exception:
+        # 数据库队列会被 worker 轮询，Redis 短暂不可用不影响最终清理。
+        pass
+    return seal
+
+
+@router.post('/evidence/lookup')
+def lookup_evidence(form: DigestForm, _=Depends(current_user)):
+    return sealing.find_evidence_by_digest(form.digest)

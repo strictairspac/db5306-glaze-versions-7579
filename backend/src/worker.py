@@ -5,6 +5,7 @@ from time import sleep
 
 from src.config.settings import ARTIFACTS, cache, engine
 from src.services.domain import solve
+from src.services import sealing
 from src.services.workflow import claim, finish
 
 HEARTBEAT = Path(ARTIFACTS) / 'worker-heartbeat'
@@ -20,6 +21,11 @@ def work():
     HEARTBEAT.unlink(missing_ok=True)
     while True:
         try:
+            # 封存清理与预检并发：每轮先推进可续跑的封存任务，再认领一条预检。
+            try:
+                sealing.process_pending_seals()
+            except Exception:
+                logging.exception('Sealing cleanup failed; will resume next loop')
             job = claim()
             HEARTBEAT.touch()
             if not job:

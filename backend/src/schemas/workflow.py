@@ -15,3 +15,13 @@ class CaseForm(BaseModel):
 
 class ReviewForm(BaseModel):
     note: str = Field(min_length=1, max_length=500)
+
+
+class SealForm(BaseModel):
+    formula_id: str = Field(min_length=1, max_length=64)
+    commit_seq: int = Field(ge=0, le=2**53 - 1)
+    reason: str = Field(min_length=1, max_length=500)
+
+
+class DigestForm(BaseModel):
+    digest: str = Field(min_length=1, max_length=64)

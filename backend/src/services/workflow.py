@@ -7,7 +7,7 @@ from sqlalchemy import and_, or_, select
 from src.config.settings import cache, engine
 from src.constants.workflow import Status
 from src.models.tables import audit, cases, evidence, runs
-from src.services import domain
+from src.services import domain, sealing
 from src.utils.encoding import canonical
 from src.utils.time import utc_time
 
@@ -39,6 +39,8 @@ def make_case(title, payload, actor):
             domain.validate(payload)
     except (ValueError, TypeError) as exc:
         raise HTTPException(422, str(exc)) from None
+    # 登记封存后的版次，正文不得再次落库：按封存登记册红化后再保存。
+    payload = sealing.redact_new_payload(payload)
     with engine.begin() as conn:
         case_id = conn.execute(cases.insert().values(slug=uuid.uuid4().hex, title=title, payload=payload,
                                author=actor, created_at=utc_time())).inserted_primary_key[0]
@@ -77,6 +79,10 @@ def claim():
 
 
 def finish(run_id, token, result=None, error=None):
+    if result is not None:
+        # 证据落库前再按封存登记册红化一次：执行期间才登记封存的版次，
+        # 晚出的证据同样带不回正文。
+        result = sealing.redact_pending_report(result)
     digest = hashlib.sha256(canonical(result)).hexdigest() if result is not None else None
     status = Status.FAILED if error else Status.COMPLETE
     with engine.begin() as conn:

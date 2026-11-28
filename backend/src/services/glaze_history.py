@@ -11,6 +11,8 @@ MAX_SEQUENCE = 2**53 - 1
 class Version:
     commit_seq: int
     recipe: str | None
+    # 封存版的正文已按版次销毁：仍占据版次并可被命中，但不再携带正文。
+    sealed: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,8 +55,16 @@ def parse_ledger(payload: dict) -> Ledger:
         commit_seq = _sequence(row.get("commit_seq"), f"{label}的提交序号", 1, head)
         operation = row.get("operation")
         recipe = row.get("recipe")
+        # 封存状态是独立标记：封存版仍是写入版次，只是正文已按版次销毁，
+        # 预检命中时认该版，既不回退到前版，也不按撤版（删除）处理。
+        sealed = bool(row.get("sealed"))
         if operation == "写入":
-            recipe = _required_text(recipe, f"{label}的釉料配方")
+            if sealed:
+                if recipe is not None and (not isinstance(recipe, str) or recipe.strip()):
+                    raise ValueError(f"{label}是封存版次，釉料配方须留空")
+                recipe = None
+            else:
+                recipe = _required_text(recipe, f"{label}的釉料配方")
         elif operation == "删除":
             if recipe is not None and (not isinstance(recipe, str) or recipe.strip()):
                 raise ValueError(f"{label}是删除标记，釉料配方须留空")
@@ -65,7 +75,7 @@ def parse_ledger(payload: dict) -> Ledger:
         chain = versions.setdefault(formula_id, {})
         if commit_seq in chain:
             raise ValueError(f"配方 {formula_id} 的提交序号 {commit_seq} 重复")
-        chain[commit_seq] = Version(commit_seq, recipe)
+        chain[commit_seq] = Version(commit_seq, recipe, sealed)
 
     snapshots.sort(key=lambda snapshot: (snapshot.read_seq, snapshot.snapshot_id))
     chains = {
@@ -107,9 +117,20 @@ def collectible_prefix_size(chain: list[Version], watermark: int) -> int:
     boundary = _boundary(chain, watermark)
     if boundary and chain[boundary - 1].recipe is not None:
         return boundary - 1
+    # 低水位命中封存写入版：该版仍是要保留的版次，仅其之前的历史前缀可回收，
+    # 不能像删除标记那样把命中版一并回收。
+    if boundary and chain[boundary - 1].sealed:
+        return boundary - 1
     # A boundary delete can disappear with its predecessors, leaving the formula absent.
     return boundary
 
 
 def visible_version(hit: Version | None) -> Version | None:
     return hit if hit is not None and hit.recipe is not None else None
+
+
+def hit_identity(hit: Version | None) -> tuple[int | None, bool]:
+    """命中版次的稳定身份（提交序号 + 是否封存），用于回收前后复读一致性核对。"""
+    if hit is None:
+        return None, False
+    return hit.commit_seq, hit.sealed
